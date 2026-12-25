@@ -1,0 +1,11 @@
+# Never commit plaintext PDFs, extracted questions, or raw images!
+data/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Frontend dev/local build artifacts (docs/ is the encrypted GitHub Pages build)
+frontend/node_modules/
+frontend/dist/
+frontend/public/vault.enc.json
