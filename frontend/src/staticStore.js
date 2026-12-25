@@ -1,11 +1,23 @@
 // Static-mode encrypted vault & localStorage store for GitHub Pages
 
+import {
+  canSaveUploads,
+  closeUploads,
+  deleteUpload,
+  discardLockedUploads,
+  openUploads,
+  recoverUploads,
+  saveUpload,
+} from './uploadStore'
+
 export const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === 'true'
 
 const ATTEMPTS_KEY = 'uworld_pdf_static_attempts_v1'
 const EDITS_KEY = 'uworld_pdf_static_question_edits_v1'
 
+let publishedAssessments = [] // As decrypted from the vault, before anything saved on this device
 let unlockedAssessments = null // Array of full Assessment objects in memory only
+let uploadsStatus = 'ready' // 'ready' | 'needs-old-password' | 'unavailable'
 
 function base64ToBytes(b64) {
   const bin = atob(b64)
@@ -20,6 +32,8 @@ export function isVaultUnlocked() {
 
 export function lockVault() {
   unlockedAssessments = null
+  publishedAssessments = []
+  closeUploads()
 }
 
 export async function unlockVaultWithPassword(password) {
@@ -58,8 +72,102 @@ export async function unlockVaultWithPassword(password) {
 
   const jsonStr = new TextDecoder().decode(plainBuf)
   const parsed = JSON.parse(jsonStr)
-  unlockedAssessments = applyLocalQuestionEdits(parsed.assessments || [])
+  publishedAssessments = parsed.assessments || []
+
+  // Uploads are a bonus: a browser that blocks storage can still open the vault
+  let records = []
+  try {
+    const opened = await openUploads(password)
+    records = opened.uploads
+    uploadsStatus = opened.needsOldPassword ? 'needs-old-password' : 'ready'
+  } catch (err) {
+    console.error(err)
+    uploadsStatus = 'unavailable'
+  }
+  unlockedAssessments = combineWithSaved(records)
   return unlockedAssessments
+}
+
+const SUMMARY_PREFIX = 'Matched answers for' // same as backend/answer_key.py
+
+function applyAnswers(assessment, matched) {
+  const warnings = (assessment.warnings || []).filter((w) => !w.startsWith(SUMMARY_PREFIX))
+  return {
+    ...assessment,
+    warnings: matched.complete ? warnings : [matched.summary, ...warnings],
+    questions: assessment.questions.map((q) => ({ ...q, ...matched.updates[q.id] })),
+  }
+}
+
+// Saved records are either whole uploads, or answers added to a published
+// assessment (these have `answers_for`). Manual edits go on last.
+function combineWithSaved(records) {
+  const answers = Object.fromEntries(records.filter((r) => r.answers_for).map((r) => [r.answers_for, r.matched]))
+  const published = publishedAssessments.map((a) => (answers[a.id] ? applyAnswers(a, answers[a.id]) : a))
+  return [...records.filter((r) => !r.answers_for), ...applyLocalQuestionEdits(published)]
+}
+
+export const getUploadsStatus = () => uploadsStatus
+
+export async function staticRecoverUploads(oldPassword) {
+  const records = await recoverUploads(oldPassword)
+  uploadsStatus = 'ready'
+  unlockedAssessments = combineWithSaved(records)
+}
+
+export async function staticDiscardLockedUploads() {
+  await discardLockedUploads()
+  uploadsStatus = 'ready'
+}
+
+export async function staticUploadPdf({ file, answersFile, title, onProgress }) {
+  if (!canSaveUploads()) throw new Error('This browser is not able to save uploads right now.')
+  const { extractPdfInBrowser } = await import('./pdfImport')
+  const result = await extractPdfInBrowser({ file, answersFile, title, onProgress })
+  const extracted = { ...result.assessment, uploaded: true }
+  const assessment = result.matched ? applyAnswers(extracted, result.matched) : extracted
+  onProgress?.('Saving on this device...')
+  await saveUpload(assessment)
+  unlockedAssessments = [assessment, ...(unlockedAssessments || [])]
+  return assessment
+}
+
+export async function staticAddAnswers(id, { file, onProgress }) {
+  if (!canSaveUploads()) throw new Error('This browser is not able to save answers right now.')
+  const { matchAnswersInBrowser } = await import('./pdfImport')
+  const matched = await matchAnswersInBrowser({
+    answersFile: file,
+    questions: staticGetAssessment(id).questions,
+    onProgress,
+  })
+  // Read again: the assessment may have been edited while the PDF was processed
+  const updated = applyAnswers(staticGetAssessment(id), matched)
+  if (updated.uploaded) {
+    await saveUpload(updated)
+  } else {
+    await saveUpload({ id: `answers:${id}`, answers_for: id, matched })
+    dropEditedAnswers(id, matched.updates)
+  }
+  unlockedAssessments = unlockedAssessments.map((a) => (a.id === id ? updated : a))
+  return { summary: matched.summary }
+}
+
+// Edits are applied over added answers, so an older edit would hide the new ones.
+function dropEditedAnswers(assessmentId, updates) {
+  const edits = loadEditsMap()
+  for (const [questionId, update] of Object.entries(updates)) {
+    const edit = edits[`${assessmentId}::${questionId}`]
+    if (edit) for (const field of Object.keys(update)) delete edit[field]
+  }
+  localStorage.setItem(EDITS_KEY, JSON.stringify(edits))
+}
+
+export async function staticDeleteAssessment(id) {
+  if (!staticGetAssessment(id).uploaded) throw new Error('Only PDFs uploaded on this device can be deleted here.')
+  await deleteUpload(id)
+  unlockedAssessments = unlockedAssessments.filter((a) => a.id !== id)
+  saveAttempts(loadAttempts().filter((att) => att.assessment_id !== id))
+  return { deleted: true }
 }
 
 function loadEditsMap() {
@@ -115,7 +223,18 @@ export function staticGetAssessment(id) {
   return found
 }
 
-export function staticUpdateQuestion(assessmentId, questionId, payload) {
+export async function staticUpdateQuestion(assessmentId, questionId, payload) {
+  const current = staticGetAssessment(assessmentId)
+  if (current.uploaded) {
+    const updated = {
+      ...current,
+      questions: current.questions.map((q) => (q.id === questionId ? { ...q, ...payload } : q)),
+    }
+    await saveUpload(updated)
+    unlockedAssessments = unlockedAssessments.map((a) => (a.id === assessmentId ? updated : a))
+    return updated
+  }
+
   const edits = loadEditsMap()
   const key = `${assessmentId}::${questionId}`
   edits[key] = { ...(edits[key] || {}), ...payload }

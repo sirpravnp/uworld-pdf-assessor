@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import base64
 import getpass
-import io
 import json
 import os
 import sys
@@ -19,49 +18,14 @@ from pathlib import Path
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from PIL import Image
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.static_media import inline_media
 from backend.storage import FileStorage
 
 PBKDF2_ITERATIONS = 310_000
-
-
-def _file_to_data_uri(path: Path, max_width: int | None = None, as_jpeg: bool = False, quality: int = 72) -> str:
-    if not path.exists():
-        return ""
-    if not max_width and not as_jpeg:
-        ext = path.suffix.lower().lstrip(".")
-        mime = "image/jpeg" if ext in ("jpg", "jpeg") else "image/png"
-        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-        return f"data:{mime};base64,{b64}"
-
-    with Image.open(path) as img:
-        if img.mode in ("RGBA", "P") and as_jpeg:
-            img = img.convert("RGB")
-        if max_width and img.width > max_width:
-            ratio = max_width / float(img.width)
-            new_h = max(1, int(img.height * ratio))
-            img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        if as_jpeg:
-            img.save(buf, format="JPEG", quality=quality, optimize=True)
-            mime = "image/jpeg"
-        else:
-            img.save(buf, format="PNG", optimize=True)
-            mime = "image/png"
-        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        return f"data:{mime};base64,{b64}"
-
-
-def _resolve_media_path(url: str, media_dir: Path) -> Path:
-    # url is like "/media/<assessment_id>/figures/img.png"
-    rel = url.lstrip("/")
-    if rel.startswith("media/"):
-        rel = rel[len("media/") :]
-    return media_dir / rel
 
 
 def encrypt_payload(payload_bytes: bytes, password: str) -> dict:
@@ -131,26 +95,7 @@ def main():
             continue
         data = full.model_dump()
 
-        # Inline all clinical figure images as high-res base64 data URIs
-        for q in data.get("questions", []):
-            for img in q.get("images", []):
-                p = _resolve_media_path(img["url"], storage.media_dir)
-                if p.exists():
-                    img["url"] = _file_to_data_uri(p, max_width=1200, as_jpeg=True, quality=88)
-
-        # Inline compressed source PDF pages (or omit if requested)
-        if args.include_source_pages:
-            inlined_pages = []
-            for url in data.get("page_images", []):
-                p = _resolve_media_path(url, storage.media_dir)
-                if p.exists():
-                    inlined_pages.append(_file_to_data_uri(p, max_width=1000, as_jpeg=True, quality=68))
-                else:
-                    inlined_pages.append("")
-            data["page_images"] = inlined_pages
-        else:
-            data["page_images"] = []
-
+        inline_media(data, storage.media_dir, include_source_pages=args.include_source_pages)
         exported_assessments.append(data)
 
     raw_json = json.dumps({"assessments": exported_assessments}, ensure_ascii=False).encode("utf-8")

@@ -6,6 +6,7 @@ import {
   Clock,
   FileText,
   Image as ImageIcon,
+  KeyRound,
   Lock,
   Play,
   RotateCcw,
@@ -15,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react'
 import {
+  addAnswers,
   createAttempt,
   createSampleAssessment,
   deleteAssessment,
@@ -22,12 +24,17 @@ import {
   getAttempt,
   listAssessments,
 } from '../api'
-import { IS_STATIC_MODE } from '../staticStore'
+import { IS_STATIC_MODE, getUploadsStatus } from '../staticStore'
+import LockedUploadsNotice from './LockedUploadsNotice'
+
+const titleFromFile = (file) => file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ')
 
 export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault }) {
   const [assessments, setAssessments] = useState([])
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
+  const [uploadStage, setUploadStage] = useState('')
+  const [uploadsStatus, setUploadsStatus] = useState(getUploadsStatus())
   const [error, setError] = useState('')
   const [dragOver, setDragOver] = useState(false)
 
@@ -37,6 +44,12 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
   const [extractionMode, setExtractionMode] = useState('auto') // 'auto' | 'native' | 'gemini' | 'openai'
   const [apiKey, setApiKey] = useState('')
   const fileInputRef = useRef(null)
+  const [answersFile, setAnswersFile] = useState(null)
+
+  // Adding an answer document to an existing assessment
+  const cardAnswersInputRef = useRef(null)
+  const [answersTargetId, setAnswersTargetId] = useState(null)
+  const [answersNotice, setAnswersNotice] = useState(null) // { id, kind: 'busy' | 'done' | 'error', text }
 
   // Launch modal state
   const [launchTarget, setLaunchTarget] = useState(null)
@@ -69,8 +82,36 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
     }
     setError('')
     setSelectedFile(file)
-    if (!customTitle) {
-      setCustomTitle(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '))
+    // Follow the file name unless the user typed their own title
+    if (!customTitle || (selectedFile && customTitle === titleFromFile(selectedFile))) {
+      setCustomTitle(titleFromFile(file))
+    }
+  }
+
+  const handleAnswersChosen = (file) => {
+    if (file && !file.name.toLowerCase().endsWith('.pdf')) {
+      setError('The answer document must be a .pdf file.')
+      return
+    }
+    setError('')
+    setAnswersFile(file || null)
+  }
+
+  const handleCardAnswers = async (file) => {
+    const id = answersTargetId
+    if (!file || !id) return
+    const notify = (kind, text) => setAnswersNotice({ id, kind, text })
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      notify('error', 'The answer document must be a .pdf file.')
+      return
+    }
+    notify('busy', 'Reading answer document...')
+    try {
+      const { summary } = await addAnswers(id, { file, onProgress: (text) => notify('busy', text) })
+      await refresh()
+      notify('done', summary)
+    } catch (err) {
+      notify('error', err.message)
     }
   }
 
@@ -91,11 +132,14 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
       const { uploadPdf } = await import('../api')
       const created = await uploadPdf({
         file: selectedFile,
+        answersFile,
         title: customTitle,
         extractionMode,
         apiKey: apiKey.trim() || undefined,
+        onProgress: setUploadStage,
       })
       setSelectedFile(null)
+      setAnswersFile(null)
       setCustomTitle('')
       await refresh()
       // Open launch settings immediately so user can go straight to the test
@@ -104,6 +148,7 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
       setError(err.message)
     } finally {
       setUploading(false)
+      setUploadStage('')
     }
   }
 
@@ -208,13 +253,18 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
       </header>
 
       <main
-        className={`max-w-6xl w-full mx-auto px-6 py-8 flex-1 ${
-          IS_STATIC_MODE ? 'max-w-4xl' : 'grid grid-cols-1 lg:grid-cols-12 gap-8'
-        }`}
+        className="max-w-6xl w-full mx-auto px-6 py-8 flex-1 grid grid-cols-1 content-start lg:grid-cols-12 gap-8"
       >
-        {/* Left: PDF Upload Panel (Local mode only) */}
-        {!IS_STATIC_MODE && (
-        <section className="lg:col-span-5">
+        {/* Left: PDF Upload Panel */}
+        <section className="lg:col-span-5 space-y-4">
+          {IS_STATIC_MODE && uploadsStatus === 'needs-old-password' && (
+            <LockedUploadsNotice
+              onResolved={() => {
+                setUploadsStatus(getUploadsStatus())
+                refresh()
+              }}
+            />
+          )}
           <form
             onSubmit={handleUpload}
             className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-5"
@@ -225,7 +275,9 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                 Import Exam PDF
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Extracts questions, lab tables, embedded figures, and answer keys verbatim.
+                {IS_STATIC_MODE
+                  ? 'Converted in your browser and saved only on this device. The PDF is never sent anywhere.'
+                  : 'Extracts questions, lab tables, embedded figures, and answer keys verbatim.'}
               </p>
             </div>
 
@@ -272,10 +324,42 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                     Drop a PDF here or click to browse
                   </p>
                   <p className="text-xs text-slate-400">
-                    Supports digital exam PDFs, lab tables, ECG/radiology images, and scanned PDFs
+                    {IS_STATIC_MODE
+                      ? 'Needs a PDF with selectable text. Scanned PDFs work only in the local app.'
+                      : 'Supports digital exam PDFs, lab tables, ECG/radiology images, and scanned PDFs'}
                   </p>
                 </div>
               )}
+            </div>
+
+            {/* Answer document */}
+            <div>
+              <label htmlFor="answers-file" className="block text-xs font-semibold text-slate-700 mb-1">
+                Answer Document (optional PDF)
+              </label>
+              {answersFile ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400 bg-emerald-50/40 px-3 py-2 text-xs">
+                  <span className="font-medium text-slate-800 truncate">{answersFile.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAnswersFile(null)}
+                    className="text-slate-500 hover:text-red-600 font-semibold"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <input
+                  id="answers-file"
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => handleAnswersChosen(e.target.files?.[0])}
+                  className="w-full text-xs text-slate-500 file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold file:cursor-pointer"
+                />
+              )}
+              <p className="text-[11px] text-slate-500 mt-1">
+                If answers are in a separate file, add it here. They are matched by question number.
+              </p>
             </div>
 
             {/* Title */}
@@ -292,7 +376,8 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
               />
             </div>
 
-            {/* Extraction Mode */}
+            {/* Extraction Mode (the static site always uses the native engine) */}
+            {!IS_STATIC_MODE && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Transcription Engine
@@ -339,6 +424,7 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                 ))}
               </div>
             </div>
+            )}
 
             {/* Optional API Key */}
             {(extractionMode === 'gemini' || extractionMode === 'openai') && (
@@ -356,6 +442,12 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
               </div>
             )}
 
+            {IS_STATIC_MODE && uploadsStatus === 'unavailable' && (
+              <p className="text-xs text-amber-700">
+                This browser is blocking storage, so uploads cannot be saved. Private browsing is a common cause.
+              </p>
+            )}
+
             {error && (
               <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -365,17 +457,28 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
 
             <button
               type="submit"
-              disabled={!selectedFile || uploading}
+              disabled={!selectedFile || uploading || (IS_STATIC_MODE && uploadsStatus !== 'ready')}
               className="w-full py-2.5 rounded-lg bg-uworld-navy hover:bg-uworld-navyDark text-white font-semibold text-sm shadow transition disabled:opacity-50"
             >
-              {uploading ? 'Extracting Questions & Figures...' : 'Convert PDF & Start Assessment'}
+              {uploading ? uploadStage || 'Extracting Questions & Figures...' : 'Convert PDF & Start Assessment'}
             </button>
           </form>
         </section>
-        )}
 
         {/* Right: Imported Question Banks */}
-        <section className={IS_STATIC_MODE ? 'space-y-4' : 'lg:col-span-7 space-y-4'}>
+        <section className="lg:col-span-7 min-w-0 space-y-4">
+          <input
+            ref={cardAnswersInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            aria-label="Answer document for this assessment"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = '' // allow choosing the same file again
+              handleCardAnswers(file)
+            }}
+          />
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-slate-900">
               Your Imported Assessments ({assessments.length})
@@ -391,14 +494,20 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
               <FileText className="w-10 h-10 text-slate-300 mx-auto" />
               <p className="text-sm font-medium text-slate-700">No PDF assessments imported yet</p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Upload any exam PDF on the left, or click{' '}
-                <button
-                  onClick={handleCreateSample}
-                  className="text-uworld-blue font-semibold underline"
-                >
-                  Load Sample USMLE Block
-                </button>{' '}
-                to try the UWorld interface right away.
+                {IS_STATIC_MODE ? (
+                  'Upload an exam PDF to get started.'
+                ) : (
+                  <>
+                    Upload any exam PDF on the left, or click{' '}
+                    <button
+                      onClick={handleCreateSample}
+                      className="text-uworld-blue font-semibold underline"
+                    >
+                      Load Sample USMLE Block
+                    </button>{' '}
+                    to try the UWorld interface right away.
+                  </>
+                )}
               </p>
             </div>
           ) : (
@@ -422,6 +531,11 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                           <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium">
                             {a.page_count} Pages
                           </span>
+                          {a.uploaded && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium">
+                              On this device
+                            </span>
+                          )}
                           {a.image_count > 0 && (
                             <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-medium inline-flex items-center gap-1">
                               <ImageIcon className="w-3 h-3" /> {a.image_count} Figure{a.image_count > 1 ? 's' : ''}
@@ -444,6 +558,28 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                             {a.warnings[0]}
                           </div>
                         )}
+
+                        <button
+                          onClick={() => {
+                            setAnswersTargetId(a.id)
+                            cardAnswersInputRef.current?.click()
+                          }}
+                          disabled={answersNotice?.kind === 'busy' || (IS_STATIC_MODE && uploadsStatus !== 'ready')}
+                          className="mt-3 text-xs font-semibold text-uworld-blue hover:underline flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          Add answer document
+                        </button>
+                        {answersNotice?.id === a.id && (
+                          <p
+                            role="status"
+                            className={`mt-1.5 text-xs ${
+                              { busy: 'text-slate-500', done: 'text-emerald-700', error: 'text-red-700' }[answersNotice.kind]
+                            }`}
+                          >
+                            {answersNotice.text}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-col items-end gap-2 shrink-0">
@@ -460,7 +596,7 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                             <Play className="w-3.5 h-3.5" />
                             Start Test
                           </button>
-                          {!IS_STATIC_MODE && (
+                          {(!IS_STATIC_MODE || a.uploaded) && (
                             <button
                               onClick={() => handleDelete(a.id, a.title)}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"

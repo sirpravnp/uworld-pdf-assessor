@@ -1,11 +1,14 @@
 import {
   IS_STATIC_MODE,
+  staticAddAnswers,
   staticCreateAttempt,
+  staticDeleteAssessment,
   staticGetAssessment,
   staticGetAttempt,
   staticListAssessments,
   staticUpdateAttempt,
   staticUpdateQuestion,
+  staticUploadPdf,
 } from './staticStore'
 
 const API_BASE = '/api'
@@ -36,12 +39,11 @@ export async function getAssessment(id) {
   return handleResponse(res)
 }
 
-export async function uploadPdf({ file, title, extractionMode, apiKey }) {
-  if (IS_STATIC_MODE) {
-    throw new Error('PDF uploads run locally. Run ./export_pages.sh locally and push to update your GitHub Pages vault.')
-  }
+export async function uploadPdf({ file, answersFile, title, extractionMode, apiKey, onProgress }) {
+  if (IS_STATIC_MODE) return staticUploadPdf({ file, answersFile, title, onProgress })
   const form = new FormData()
   form.append('file', file)
+  if (answersFile) form.append('answers_file', answersFile)
   if (title) form.append('title', title)
   form.append('extraction_mode', extractionMode || 'auto')
   if (apiKey) form.append('api_key', apiKey)
@@ -50,6 +52,14 @@ export async function uploadPdf({ file, title, extractionMode, apiKey }) {
     method: 'POST',
     body: form,
   })
+  return handleResponse(res)
+}
+
+export async function addAnswers(id, { file, onProgress }) {
+  if (IS_STATIC_MODE) return staticAddAnswers(id, { file, onProgress })
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch(`${API_BASE}/assessments/${id}/answers`, { method: 'POST', body: form })
   return handleResponse(res)
 }
 
@@ -62,7 +72,7 @@ export async function createSampleAssessment() {
 }
 
 export async function deleteAssessment(id) {
-  if (IS_STATIC_MODE) return { deleted: false }
+  if (IS_STATIC_MODE) return staticDeleteAssessment(id)
   const res = await fetch(`${API_BASE}/assessments/${id}`, { method: 'DELETE' })
   return handleResponse(res)
 }

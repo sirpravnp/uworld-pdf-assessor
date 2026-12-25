@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .answer_key import apply_answers, match_answers, parse_answer_document
 from .extractor import extract_pdf_assessment
 from .models import (
     Assessment,
@@ -66,9 +68,22 @@ def list_assessments():
     return result
 
 
+async def _with_answers(assessment: Assessment, answers_file: UploadFile) -> tuple[Assessment, str]:
+    if not (answers_file.filename or "").lower().endswith(".pdf"):
+        raise ValueError("The answer document must be a .pdf file.")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "answers.pdf"
+        path.write_bytes(await answers_file.read())
+        answers = parse_answer_document(path)
+    data = assessment.model_dump()
+    matched = match_answers(data["questions"], answers)
+    return Assessment.model_validate(apply_answers(data, matched)), matched["summary"]
+
+
 @app.post("/api/assessments/upload", response_model=Assessment)
 async def upload_pdf(
     file: UploadFile = File(...),
+    answers_file: Optional[UploadFile] = File(default=None),
     title: Optional[str] = Form(default=None),
     extraction_mode: str = Form(default="auto"),
     api_key: Optional[str] = Form(default=None),
@@ -92,6 +107,8 @@ async def upload_pdf(
             extraction_mode=extraction_mode,
             api_key=(api_key or "").strip() or None,
         )
+        if answers_file is not None:
+            assessment, _summary = await _with_answers(assessment, answers_file)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -122,6 +139,21 @@ def get_assessment(assessment_id: str):
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found.")
     return assessment
+
+
+@app.post("/api/assessments/{assessment_id}/answers")
+async def add_answers(assessment_id: str, file: UploadFile = File(...)):
+    assessment = storage.get_assessment(assessment_id)
+    if not assessment:
+        raise HTTPException(status_code=404, detail="Assessment not found.")
+    try:
+        updated, summary = await _with_answers(assessment, file)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Answer document could not be read: {exc}")
+    storage.save_assessment(updated)
+    return {"summary": summary}
 
 
 @app.patch("/api/assessments/{assessment_id}/questions/{question_id}", response_model=Assessment)
