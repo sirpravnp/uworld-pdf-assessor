@@ -12,7 +12,7 @@ Then open **http://127.0.0.1:8000** in your browser.
 
 ## Answer Documents
 
-If the answers are in a separate PDF, add it when you import the exam, or later with **Add answer document** on an existing assessment. Answers and explanations are matched by question number. Questions without a usable answer are listed so you can check them. Works with keys (`1. B`), answer tables, and full explanation documents (`Question 1 ... Correct Answer: B`) that have selectable text. Figures in the answer document are not imported.
+If the answers are in a separate PDF or Word (.docx) file, add it when you import the exam, or later with **Add answer document** on an existing assessment. Answers and explanations are matched by question number. Questions without a usable answer are listed so you can check them. Works with keys (`1. B`), answer tables, and full explanation documents (`Question 1 ... Correct Answer: B`) that have selectable text. Figures in the answer document are not imported.
 
 ## GitHub Pages Site
 

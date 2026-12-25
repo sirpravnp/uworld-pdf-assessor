@@ -69,10 +69,10 @@ def list_assessments():
 
 
 async def _with_answers(assessment: Assessment, answers_file: UploadFile) -> tuple[Assessment, str]:
-    if not (answers_file.filename or "").lower().endswith(".pdf"):
-        raise ValueError("The answer document must be a .pdf file.")
+    if not (answers_file.filename or "").lower().endswith((".pdf", ".docx", ".doc")):
+        raise ValueError("The answer document must be a PDF or Word (.docx) file.")
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "answers.pdf"
+        path = Path(tmp) / "answers"
         path.write_bytes(await answers_file.read())
         answers = parse_answer_document(path)
     data = assessment.model_dump()

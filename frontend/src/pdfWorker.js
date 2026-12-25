@@ -4,6 +4,7 @@ import initPy from '../../backend/__init__.py?raw'
 import modelsPy from '../../backend/models.py?raw'
 import extractorPy from '../../backend/extractor.py?raw'
 import answerKeyPy from '../../backend/answer_key.py?raw'
+import docxToPdfPy from '../../backend/docx_to_pdf.py?raw'
 import staticMediaPy from '../../backend/static_media.py?raw'
 
 const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/'
@@ -42,7 +43,14 @@ async function loadPython() {
   for (const wheel of await wheelsPromise) py.unpackArchive(wheel, 'wheel')
 
   py.FS.mkdirTree('/app/backend')
-  const sources = { __init__: initPy, models: modelsPy, extractor: extractorPy, answer_key: answerKeyPy, static_media: staticMediaPy }
+  const sources = {
+    __init__: initPy,
+    models: modelsPy,
+    extractor: extractorPy,
+    docx_to_pdf: docxToPdfPy,
+    answer_key: answerKeyPy,
+    static_media: staticMediaPy,
+  }
   for (const [name, source] of Object.entries(sources)) {
     py.FS.writeFile(`/app/backend/${name}.py`, source)
   }
@@ -75,7 +83,7 @@ json.dumps(_data, ensure_ascii=False)
 `
 
 const MATCH_ANSWERS = `
-json.dumps(match_answers(json.loads(questions_json), parse_answer_document(Path("/tmp/answers.pdf"))), ensure_ascii=False)
+json.dumps(match_answers(json.loads(questions_json), parse_answer_document(Path("/tmp/answers"))), ensure_ascii=False)
 `
 
 // Send `bytes` to convert a PDF, `answerBytes` to read an answer document, or
@@ -97,7 +105,7 @@ self.onmessage = async ({ data: { bytes, filename, title, answerBytes, questions
     }
     if (answerBytes) {
       progress('Matching answers...')
-      py.FS.writeFile('/tmp/answers.pdf', new Uint8Array(answerBytes))
+      py.FS.writeFile('/tmp/answers', new Uint8Array(answerBytes))
       result.matched = JSON.parse(await py.runPythonAsync(MATCH_ANSWERS))
     }
     self.postMessage({ type: 'done', result })

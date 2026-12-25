@@ -1,5 +1,5 @@
 """
-Read a separate answer document (PDF) and match it to an assessment's questions.
+Read a separate answer document (PDF or Word) and match it to an assessment's questions.
 
 Matching is by question number. Anything ambiguous is left unmatched and
 reported, because a wrong answer key is worse than a missing one.
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .docx_to_pdf import ensure_pdf
 from .extractor import (
     FlowItem,
     _extract_flow_items_native,
@@ -198,10 +199,11 @@ def _parse_key_lines(lines: List[str]) -> Dict[int, Entry]:
     return entries
 
 
-def parse_answer_document(pdf_path: Path) -> Dict[int, Tuple[str, str]]:
+def parse_answer_document(path: Path) -> Dict[int, Tuple[str, str]]:
     """Return {question number: (letter, explanation)}."""
     with tempfile.TemporaryDirectory() as tmp:
-        items, _pages, _count, is_scanned, _warnings = _extract_flow_items_native(Path(pdf_path), Path(tmp), "answers")
+        pdf_path = ensure_pdf(Path(path), Path(tmp))
+        items, _pages, _count, is_scanned, _warnings = _extract_flow_items_native(pdf_path, Path(tmp), "answers")
 
     lines, grid = _to_lines(items)
     entries: Dict[int, Entry] = {}
@@ -259,7 +261,7 @@ def match_answers(questions: List[Dict[str, Any]], answers: Dict[int, Tuple[str,
     if missing:
         shown = ", ".join(map(str, missing[:15])) + (", ..." if len(missing) > 15 else "")
         summary += f" No usable answer for: {shown}."
-    return {"updates": updates, "summary": summary, "complete": not missing}
+    return {"updates": updates, "summary": summary}
 
 
 def apply_answers(data: Dict[str, Any], matched: Dict[str, Any]) -> Dict[str, Any]:
@@ -267,5 +269,7 @@ def apply_answers(data: Dict[str, Any], matched: Dict[str, Any]) -> Dict[str, An
     for q in data["questions"]:
         q.update(matched["updates"].get(q["id"], {}))
     warnings = [w for w in data["warnings"] if not w.startswith(SUMMARY_PREFIX)]
-    data["warnings"] = warnings if matched["complete"] else [matched["summary"], *warnings]
+    # Answers can arrive in several documents, so judge by the combined result
+    complete = all(q["correct_answer"] for q in data["questions"])
+    data["warnings"] = warnings if complete else [matched["summary"], *warnings]
     return data

@@ -27,6 +27,10 @@ import {
 import { IS_STATIC_MODE, getUploadsStatus } from '../staticStore'
 import LockedUploadsNotice from './LockedUploadsNotice'
 
+const ANSWER_ACCEPT = '.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const ANSWER_TYPE_ERROR = 'The answer document must be a PDF or Word (.docx) file. Save older .doc files as .docx first.'
+const isAnswerDocument = (file) => /\.(pdf|docx)$/i.test(file.name)
+
 const titleFromFile = (file) => file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ')
 
 export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault }) {
@@ -89,8 +93,8 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
   }
 
   const handleAnswersChosen = (file) => {
-    if (file && !file.name.toLowerCase().endsWith('.pdf')) {
-      setError('The answer document must be a .pdf file.')
+    if (file && !isAnswerDocument(file)) {
+      setError(ANSWER_TYPE_ERROR)
       return
     }
     setError('')
@@ -101,8 +105,8 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
     const id = answersTargetId
     if (!file || !id) return
     const notify = (kind, text) => setAnswersNotice({ id, kind, text })
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      notify('error', 'The answer document must be a .pdf file.')
+    if (!isAnswerDocument(file)) {
+      notify('error', ANSWER_TYPE_ERROR)
       return
     }
     notify('busy', 'Reading answer document...')
@@ -335,7 +339,7 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
             {/* Answer document */}
             <div>
               <label htmlFor="answers-file" className="block text-xs font-semibold text-slate-700 mb-1">
-                Answer Document (optional PDF)
+                Answer Document (optional, PDF or Word)
               </label>
               {answersFile ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400 bg-emerald-50/40 px-3 py-2 text-xs">
@@ -352,7 +356,7 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
                 <input
                   id="answers-file"
                   type="file"
-                  accept="application/pdf,.pdf"
+                  accept={ANSWER_ACCEPT}
                   onChange={(e) => handleAnswersChosen(e.target.files?.[0])}
                   className="w-full text-xs text-slate-500 file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold file:cursor-pointer"
                 />
@@ -470,7 +474,7 @@ export default function Dashboard({ onStartAttempt, onOpenReport, onLockVault })
           <input
             ref={cardAnswersInputRef}
             type="file"
-            accept="application/pdf,.pdf"
+            accept={ANSWER_ACCEPT}
             aria-label="Answer document for this assessment"
             hidden
             onChange={(e) => {

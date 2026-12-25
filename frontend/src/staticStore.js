@@ -16,6 +16,7 @@ const ATTEMPTS_KEY = 'uworld_pdf_static_attempts_v1'
 const EDITS_KEY = 'uworld_pdf_static_question_edits_v1'
 
 let publishedAssessments = [] // As decrypted from the vault, before anything saved on this device
+let savedAnswers = {} // Published assessment id -> answers added on this device
 let unlockedAssessments = null // Array of full Assessment objects in memory only
 let uploadsStatus = 'ready' // 'ready' | 'needs-old-password' | 'unavailable'
 
@@ -33,6 +34,7 @@ export function isVaultUnlocked() {
 export function lockVault() {
   unlockedAssessments = null
   publishedAssessments = []
+  savedAnswers = {}
   closeUploads()
 }
 
@@ -92,18 +94,17 @@ const SUMMARY_PREFIX = 'Matched answers for' // same as backend/answer_key.py
 
 function applyAnswers(assessment, matched) {
   const warnings = (assessment.warnings || []).filter((w) => !w.startsWith(SUMMARY_PREFIX))
-  return {
-    ...assessment,
-    warnings: matched.complete ? warnings : [matched.summary, ...warnings],
-    questions: assessment.questions.map((q) => ({ ...q, ...matched.updates[q.id] })),
-  }
+  const questions = assessment.questions.map((q) => ({ ...q, ...matched.updates[q.id] }))
+  // Answers can arrive in several documents, so judge by the combined result
+  const complete = questions.every((q) => q.correct_answer)
+  return { ...assessment, questions, warnings: complete ? warnings : [matched.summary, ...warnings] }
 }
 
 // Saved records are either whole uploads, or answers added to a published
 // assessment (these have `answers_for`). Manual edits go on last.
 function combineWithSaved(records) {
-  const answers = Object.fromEntries(records.filter((r) => r.answers_for).map((r) => [r.answers_for, r.matched]))
-  const published = publishedAssessments.map((a) => (answers[a.id] ? applyAnswers(a, answers[a.id]) : a))
+  savedAnswers = Object.fromEntries(records.filter((r) => r.answers_for).map((r) => [r.answers_for, r.matched]))
+  const published = publishedAssessments.map((a) => (savedAnswers[a.id] ? applyAnswers(a, savedAnswers[a.id]) : a))
   return [...records.filter((r) => !r.answers_for), ...applyLocalQuestionEdits(published)]
 }
 
@@ -145,7 +146,13 @@ export async function staticAddAnswers(id, { file, onProgress }) {
   if (updated.uploaded) {
     await saveUpload(updated)
   } else {
-    await saveUpload({ id: `answers:${id}`, answers_for: id, matched })
+    const updates = { ...savedAnswers[id]?.updates }
+    for (const [questionId, update] of Object.entries(matched.updates)) {
+      updates[questionId] = { ...updates[questionId], ...update }
+    }
+    const combined = { ...matched, updates }
+    await saveUpload({ id: `answers:${id}`, answers_for: id, matched: combined })
+    savedAnswers[id] = combined
     dropEditedAnswers(id, matched.updates)
   }
   unlockedAssessments = unlockedAssessments.map((a) => (a.id === id ? updated : a))
