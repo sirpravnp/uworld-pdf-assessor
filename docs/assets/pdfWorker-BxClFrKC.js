@@ -1,5 +1,5 @@
 (function(){"use strict";var p=`# UWorld-style PDF Assessment Backend
-`,d=`from __future__ import annotations
+`,c=`from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
@@ -108,7 +108,7 @@ class UpdateQuestionRequest(BaseModel):
     choices: Optional[List[ChoiceItem]] = None
     correct_answer: Optional[str] = None
     explanation: Optional[str] = None
-`,_=`from __future__ import annotations
+`,d=`from __future__ import annotations
 
 import base64
 import json
@@ -133,6 +133,7 @@ from .models import (
     QuestionAudit,
     TableBlock,
 )
+from .screenshot_exam import OCR_WARNING, read_screenshot_exam
 
 # Normalize ONLY typographic ligatures; never alter numbers, units, or medical symbols.
 LIGATURE_MAP = {
@@ -468,11 +469,11 @@ RE_NUMBERED_Q = re.compile(
 )
 # Patterns for multiple choice options
 RE_CHOICE_LINE = re.compile(
-    r"^\\s*(?:\\(([A-Ha-h])\\)|([A-Ha-h])[\\.\\)])\\s+(.+)$"
+    r"^\\s*(?:\\(([A-Za-z])\\)|([A-Za-z])[\\.\\)])\\s+(.+)$"
 )
 # Inline multi-choice on one line e.g. "A. Alpha    B. Beta"
 RE_INLINE_CHOICE_SPLIT = re.compile(
-    r"(?:\\s{2,}|\\t)(?=(?:\\([A-H]\\)|[A-H][\\.\\)])\\s+)"
+    r"(?:\\s{2,}|\\t)(?=(?:\\([A-Z]\\)|[A-Z][\\.\\)])\\s+)"
 )
 # Answer / Explanation markers
 RE_ANSWER_KEY_SECTION = re.compile(
@@ -480,7 +481,7 @@ RE_ANSWER_KEY_SECTION = re.compile(
     re.IGNORECASE,
 )
 RE_INLINE_ANSWER = re.compile(
-    r"^\\s*(?:Correct\\s+Answer|Answer|Key|Ans\\.?)\\s*[:\\-]\\s*\\(?([A-Ha-h])\\)?(?:\\s*[\\.\\:\\-]\\s*(.*)|\\s+(.*))?$",
+    r"^\\s*(?:Correct\\s+Answer|Answer|Key|Ans\\.?)\\s*[:\\-]\\s*\\(?([A-Za-z])\\)?(?:\\s*[\\.\\:\\-]\\s*(.*)|\\s+(.*))?$",
     re.IGNORECASE,
 )
 RE_EXPLANATION_START = re.compile(
@@ -841,7 +842,8 @@ def _parse_flow_items_to_questions(flow_items: List[FlowItem]) -> Tuple[List[Que
                 valid_choice = (
                     (not existing_labels and label == "A")
                     or (existing_labels and ord(label) == ord(existing_labels[-1]) + 1)
-                    or (existing_labels and label not in existing_labels and ord(label) > ord(existing_labels[-1]))
+                    # Past H, only the very next letter: "S. aureus" is not a choice
+                    or (existing_labels and label <= "H" and ord(label) > ord(existing_labels[-1]))
                 )
                 if valid_choice:
                     flush_choice()
@@ -1097,8 +1099,19 @@ async def extract_pdf_assessment(
                 )
             )
     else:
-        questions, parse_warnings = _parse_flow_items_to_questions(flow_items)
-        warnings.extend(parse_warnings)
+        screenshot_questions = read_screenshot_exam(
+            pdf_path, images_by_page, media_dir / "figures", f"/media/{assessment_id}/figures"
+        )
+        if screenshot_questions:
+            used_method = "screenshot"
+            questions = screenshot_questions
+            warnings.append(OCR_WARNING)
+            unread = [q.number for q in questions if q.audit.warnings]
+            if unread:
+                warnings.append(f"Compare these questions with Source PDF, because parts were misread: {', '.join(map(str, unread))}.")
+        else:
+            questions, parse_warnings = _parse_flow_items_to_questions(flow_items)
+            warnings.extend(parse_warnings)
 
     avg_score = (
         round(sum(q.audit.verbatim_score for q in questions) / len(questions), 1)
@@ -1123,7 +1136,7 @@ async def extract_pdf_assessment(
         page_images=page_image_urls,
         questions=questions,
     )
-`,c=`"""
+`,_=`"""
 Read a separate answer document (PDF or Word) and match it to an assessment's questions.
 
 Matching is by question number. Anything ambiguous is left unmatched and
@@ -1147,7 +1160,7 @@ from .extractor import (
 )
 
 SUMMARY_PREFIX = "Matched answers for"
-LETTER = r"\\(?([A-H])\\)?"
+LETTER = r"\\(?([A-Z])\\)?"  # some matching sets run well past H
 NUMBER = r"#?(\\d{1,3})"
 
 # "Question 12", "Q12:", "Item 12 of 50"
@@ -1166,13 +1179,13 @@ RE_ANSWER = re.compile(
 # A letter that is clearly the answer: "B", "(B) text", "B. Text", "B - text",
 # but not "E. coli" or "A-fib"
 RE_LEADING_LETTER = re.compile(
-    r"^(?:\\(([A-H])\\)|([A-H])(?=$|[:)]|\\.(?!\\s*[a-z])|\\s+[\\-–—]\\s))\\s*[.:)\\-–—]*\\s*(.*)$"
+    r"^(?:\\(([A-Z])\\)|([A-Z])(?=$|[:)]|\\.(?!\\s*[a-z])|\\s+[\\-–—]\\s))\\s*[.:)\\-–—]*\\s*(.*)$"
 )
 # "B Because ...", but not "B cells" or "A 62-year-old man"
 RE_SPACED_LETTER = re.compile(r"^([A-H])\\s+(?=[A-Z][a-z])(.*)$")
 RE_EXPLANATION_LABEL = re.compile(r"^(?:Explanation|Rationale|Discussion)\\s*[:\\-–—]\\s*", re.IGNORECASE)
 
-PAIR = r"\\d{1,3}\\s*[.:)\\-–—]?\\s*\\(?[A-H]\\)?"
+PAIR = r"\\d{1,3}\\s*[.:)\\-–—]?\\s*\\(?[A-Z]\\)?"
 RE_PAIR_LINE = re.compile(rf"^{PAIR}(?:[\\s,;|]+{PAIR})*[\\s,;|]*$")
 RE_PAIR = re.compile(rf"{NUMBER}\\s*[.:)\\-–—]?\\s*{LETTER}")
 RE_ONLY_NUMBER = re.compile(rf"^{NUMBER}[.)]?$")
@@ -1381,7 +1394,11 @@ def match_answers(questions: List[Dict[str, Any]], answers: Dict[int, Tuple[str,
             updates[q["id"]]["explanation"] = explanation
 
     if not updates:
-        raise ValueError("None of the answers matched this assessment's question numbers and choices.")
+        raise ValueError(
+            f"The answer document was read ({len(answers)} answers), but the exam has {len(questions)} "
+            f"question{'' if len(questions) == 1 else 's'} it could be matched to and none fit. "
+            "If the exam should have more questions, its PDF layout was not recognized."
+        )
     summary = f"{SUMMARY_PREFIX} {len(updates)} of {len(questions)} questions."
     if missing:
         shown = ", ".join(map(str, missing[:15])) + (", ..." if len(missing) > 15 else "")
@@ -1729,6 +1746,359 @@ class _DocxReader:
         if box is not None:
             extra.extend(self._blocks(box))
 `,m=`"""
+Read exams saved as screenshots of the NBME testing window, one item per page,
+with computer-read (OCR) text behind the picture.
+
+The general parser cannot follow these: item numbers lose their periods, answer
+buttons turn into stray characters, and the window's own controls are mixed in.
+Here the position of each line on the page says what it is.
+"""
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import fitz  # PyMuPDF
+
+from .models import ChoiceItem, ImageAsset, Question, QuestionAudit, TableBlock
+
+OCR_WARNING = (
+    "This PDF is made of screenshots, so its text was read by a computer and can contain "
+    "misread words or numbers. Use Source PDF to check anything that looks odd."
+)
+
+GARBLED_WARNING = "Some numbers or words on this page were misread; check the source PDF page."
+
+RE_ITEM = re.compile(r"\\bItem\\s+(\\d{1,3})\\s+of\\s+(\\d{1,3})\\b", re.IGNORECASE)
+RE_HEADER = re.compile(r"\\bItem\\s+\\d+\\s+of\\s+\\d+|Time Remaining|\\d+\\s*hr\\s+\\d+\\s*min|^\\W*\\w?\\W*Mark\\s*$", re.IGNORECASE)
+RE_FOOTER = re.compile(r"^\\s*(?:Lab Values|Calculator|Review|Help|Pause|Previous|Next)\\b")
+# The button before a letter is read as "9", "©", "fi>", "( j" and so on
+RE_CHOICE = re.compile(r"(?<![A-Za-z0-9])([A-Z0])\\s?[)>](?:\\s+|$)")
+ROUND_LETTERS = "0DOQ"  # easily mistaken for one another
+
+
+@dataclass
+class Line:
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    text: str
+
+    @property
+    def cy(self) -> float:
+        return (self.y0 + self.y1) / 2
+
+
+def _choice_readings(text: str) -> List[Tuple[str, str]]:
+    """Every (letter, choice text) a line could start with: "S> A) Aspirin" gives S and A."""
+    return [(m.group(1), text[m.end() :].strip()) for m in RE_CHOICE.finditer(text) if m.start() <= 5]
+
+
+@dataclass
+class Choice:
+    label: str
+    line: Line
+    parts: List[str] = field(default_factory=list)
+    cells: List[Line] = field(default_factory=list)  # a choice laid out as table columns
+
+
+def _page_lines(page: fitz.Page) -> List[Line]:
+    lines = []
+    for block in page.get_text("dict", flags=fitz.TEXT_PRESERVE_WHITESPACE)["blocks"]:
+        for line in block.get("lines", []):
+            text = "".join(s["text"] for s in line["spans"]).strip()
+            if text:
+                lines.append(Line(*line["bbox"], text))
+    return lines
+
+
+def _is_noise(text: str) -> bool:
+    return len(re.findall(r"[A-Za-z0-9]", text)) < 2
+
+
+def _rows(lines: List[Line], tolerance: float) -> List[List[Line]]:
+    rows: List[List[Line]] = []
+    for line in sorted(lines, key=lambda l: l.cy):
+        if rows and abs(line.cy - statistics.mean(l.cy for l in rows[-1])) <= tolerance:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    return [sorted(row, key=lambda l: l.x0) for row in rows]
+
+
+# --- Repairing computer-read text ---
+
+# Signs that a number or word was misread in a way that cannot be repaired safely
+RE_GARBLED = re.compile(r"[<>*~|]|\\d \\d|\\d[A-Z] C\\b|INR \\d|\\blO|\\)\\d|\\(INR=\\d$")
+
+UNITS = r"(?:°|mg/|g/|mEq/|U/|µ|mm\\b|cm\\b|kg\\b|sec\\b|L/|%)"
+SENTENCE_STARTS = (
+    "She|He|His|Her|The|There|Which|This|These|It|On|In|At|An|After|Before|During|Following|Examination|"
+    "Laboratory|Abdominal|Cardiac|Cardiopulmonary|Physical|Vital|Serum|Urine|Urinalysis|Pulse|Breath|Heart|"
+    "Arterial|Results|Neurologic|Pelvic|Rectal|Current|Medications|Treatment|Temperature|Oxygen|Crackles|"
+    "X-ray|X-rays|Echocardiography|Babinski|Bowel|Fundal|Visual|Motor|Muscle|Mammography|Gram|Leukocyte|"
+    "Upper|Funduscopic|Peripheral|Capillary|Surgical|Internal|Ten|Two|Another|Both|No|As"
+)
+# "A" also ends phrases such as "vitamin A" or "hepatitis A"
+RE_MISSING_PERIOD = re.compile(
+    rf"(?<=[a-z0-9)%°CFL])(?<!vitamin)(?<!hepatitis)(?<!type)(?<!group)(?<!Type)(?<!Group) (?=(?:{SENTENCE_STARTS})\\b|A (?:[a-z]|[A-Z]{{2}}))"
+)
+
+
+def _repair(text: str) -> str:
+    text = re.sub(r"\\s+", " ", text).strip()
+    text = re.sub(rf"(?<![\\d./])(\\d{{1,3}}) (\\d{{1,2}})(?=\\s?{UNITS})", r"\\1.\\2", text)  # "37 2°C"
+    text = re.sub(r"(?<![\\d./])(\\d{1,2}) (\\d)(?=-(?:kg|cm|mm|g)\\b)", r"\\1.\\2", text)  # "4 5-kg"
+    text = re.sub(r"\\b(\\d{1,3})[. ](\\d{3})(?=/mm)", r"\\1,\\2", text)  # "14 000/mm3"
+    text = re.sub(r"\\bpH(\\s+(?:is|of)\\s+|\\s+)([67]) ?(\\d{2})\\b", r"pH\\g<1>\\2.\\3", text)  # "pH 726"
+    text = re.sub(r"(?<=\\w)['’]\\?", "?", text)
+    text = text.replace("appropnate", "appropriate")
+    return RE_MISSING_PERIOD.sub(". ", text)
+
+
+def _repair_lab(label: str, value: str) -> Tuple[str, str]:
+    label, value = _repair(label), _repair(value)
+    if re.fullmatch(r"Na\\W+", label):
+        label = "Na⁺"
+    elif re.fullmatch(r"K\\W+", label):
+        label = "K⁺"
+    elif re.fullmatch(r"[Cc]\\s?[li1]\\W+", label):
+        label = "Cl⁻"
+    elif re.fullmatch(r"HC[O0][3j]\\W*", label):
+        label = "HCO₃⁻"
+    elif label == "pH":
+        value = re.sub(r"^([67]) ?(\\d{2})$", r"\\1.\\2", value)
+    return label, value
+
+
+# --- Page layout ---
+
+
+def _find_choices(lines: List[Line], page_width: float) -> List[Choice]:
+    """Find the answer choices, reading down each column in turn."""
+    found = [(line, readings) for line in lines if (readings := _choice_readings(line.text))]
+    columns: List[List[Tuple[Line, List[Tuple[str, str]]]]] = []
+    for item in sorted(found, key=lambda f: f[0].x0):
+        if columns and item[0].x0 - columns[-1][0][0].x0 < page_width * 0.08:
+            columns[-1].append(item)
+        else:
+            columns.append([item])
+
+    choices: List[Choice] = []
+    for line, readings in (item for col in columns for item in sorted(col, key=lambda f: f[0].cy)):
+        expected = chr(ord(choices[-1].label) + 1) if choices else "A"
+
+        def fit(reading: Tuple[str, str]) -> int:
+            letter = reading[0]
+            if letter == expected:
+                return 0
+            if letter in ROUND_LETTERS and expected in ROUND_LETTERS:
+                return 1
+            # A choice or two may be unreadable
+            return 2 if choices and expected < letter <= chr(ord(expected) + 2) else 3
+
+        letter, text = min(readings, key=fit)
+        if fit((letter, text)) == 3:
+            continue
+        label = letter if fit((letter, text)) == 2 else expected
+        choices.append(Choice(label, line, [text] if text else []))
+    return choices
+
+
+def _attach_choice_text(choices: List[Choice], lines: List[Line], page_width: float, tolerance: float) -> None:
+    """Add text that was split from its letter: table cells, or the rest of a wrapped choice."""
+    own = {id(c.line) for c in choices}
+    top = min(c.line.cy for c in choices) - tolerance
+    for line in sorted(lines, key=lambda l: (l.cy, l.x0)):
+        if id(line) in own or line.cy < top or _is_noise(line.text):
+            continue
+        column = [c for c in choices if c.line.x0 <= line.x0 + 2]
+        same_row = [c for c in column if abs(c.line.cy - line.cy) <= tolerance and c.line.x1 <= line.x0 + 4]
+        if same_row:
+            choice = max(same_row, key=lambda c: c.line.x0)
+            if not choice.parts and line.x0 < page_width * 0.9:
+                choice.cells.append(line)
+            continue
+        above = [c for c in column if 0 < line.y0 - c.line.y0 <= (c.line.y1 - c.line.y0) * 2.2]
+        if above and line.x0 - max(c.line.x0 for c in above) < page_width * 0.08:
+            max(above, key=lambda c: (c.line.x0, c.line.y0)).parts.append(line.text)
+
+
+def _label_columns(choices: List[Choice], rows: List[List[Line]]) -> int:
+    """Turn choices laid out as a table into "Heading: value; ..." text. Returns heading rows used."""
+    for c in choices:
+        c.cells.sort(key=lambda cell: cell.x0)
+    widths = Counter(len(c.cells) for c in choices)
+    count = widths.most_common(1)[0][0]
+    if count < 2:
+        for c in choices:
+            c.parts.extend(cell.text for cell in c.cells)
+        return 0
+
+    centres = [statistics.mean((c.cells[i].x0 + c.cells[i].x1) / 2 for c in choices if len(c.cells) == count) for i in range(count)]
+    headings: List[List[str]] = [[] for _ in centres]
+    used = 0
+    for row in reversed(rows):
+        if row[0].x0 < choices[0].line.x1:  # back to the question text
+            break
+        for line in reversed(row):
+            centre = (line.x0 + line.x1) / 2
+            nearest = min(range(count), key=lambda i: abs(centres[i] - centre))
+            headings[nearest].insert(0, line.text)
+        used += 1
+    names = [_repair(" ".join(h)) for h in headings]
+    for c in choices:
+        c.parts = ["; ".join(f"{n}: {cell.text}" if n else cell.text for n, cell in zip(names, c.cells))]
+    return used
+
+
+def _build_stem(rows: List[List[Line]], number: int, page_width: float) -> Tuple[str, List[TableBlock]]:
+    paragraphs: List[str] = []
+    tables: List[TableBlock] = []
+    prose: List[str] = []
+    labs: List[Tuple[str, str]] = []
+
+    def flush() -> None:
+        if prose:
+            paragraphs.append(_repair(" ".join(prose)))
+            prose.clear()
+        if labs:
+            table = TableBlock(id=f"tbl_{number}{len(tables)}", rows=[list(_repair_lab(*lab)) for lab in labs])
+            tables.append(table)
+            paragraphs.append(f"[[TABLE_{table.id}]]")
+            labs.clear()
+
+    for row in rows:
+        if row[0].x0 < page_width * 0.07:
+            if labs:
+                flush()
+            prose.extend(line.text for i, line in enumerate(row) if i == 0 or not _is_noise(line.text))
+        elif not _is_noise("".join(line.text for line in row)):
+            if prose:
+                flush()
+            labs.append((row[0].text, " ".join(line.text for line in row[1:])))
+    flush()
+
+    if paragraphs:
+        paragraphs[0] = re.sub(rf"^{number}\\s*[.,]?\\s+", "", paragraphs[0])
+    return "\\n\\n".join(paragraphs), tables
+
+
+def _crop_baked_in_figure(page: fitz.Page, prose: List[Line], top: float, bottom: float) -> Optional[Tuple[fitz.Rect, fitz.Pixmap]]:
+    """Cut out a figure that is part of the screenshot itself, to the right of the text."""
+    from PIL import Image, ImageOps
+
+    left = max(line.x1 for line in prose) + 4
+    clip = fitz.Rect(left, top, page.rect.width * 0.978, bottom)  # stops before the scroll bar
+    if clip.width < 45:
+        return None
+    pix = page.get_pixmap(clip=clip, dpi=72, alpha=False)
+    grey = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+    box = ImageOps.invert(grey).point(lambda v: 255 if v > 24 else 0).getbbox()
+    if not box or box[2] - box[0] < 45 or box[3] - box[1] < 45:
+        return None
+    rect = fitz.Rect(left + box[0] - 2, top + box[1] - 2, left + box[2] + 2, top + box[3] + 2) & clip
+    return rect, page.get_pixmap(clip=rect, dpi=220, alpha=False)
+
+
+def _item_numbers(pages: List[List[Line]]) -> Optional[List[int]]:
+    """Item number of every page, or None when this is not a screenshot exam."""
+    seen = [next((int(m.group(1)) for line in lines if (m := RE_ITEM.search(line.text))), None) for lines in pages]
+    timers = sum(any("Time Remaining" in line.text for line in lines) for lines in pages)
+    if not pages or min(sum(n is not None for n in seen), timers) < max(1, len(pages) * 0.6):
+        return None
+    # A few headers are unreadable: take the number from the page's position instead
+    offset = Counter(n - i for i, n in enumerate(seen) if n is not None).most_common(1)[0][0]
+    return [n if n is not None else i + offset for i, n in enumerate(seen)]
+
+
+def read_screenshot_exam(
+    pdf_path: Path,
+    figures: Dict[int, List[ImageAsset]],
+    figures_dir: Path,
+    figures_url: str,
+) -> Optional[List[Question]]:
+    """Return the exam's questions, or None when the PDF is not a screenshot exam."""
+    doc = fitz.open(str(pdf_path))
+    try:
+        pages = [_page_lines(page) for page in doc]
+        numbers = _item_numbers(pages)
+        if numbers is None:
+            return None
+
+        def edges(lines: List[Line], h: float) -> Tuple[Optional[float], Optional[float]]:
+            head = [l.y1 for l in lines if l.cy < h * 0.3 and RE_HEADER.search(l.text)]
+            foot = [l.y0 for l in lines if l.cy > h * 0.7 and RE_FOOTER.search(l.text)]
+            return (max(head) / h if head else None), (min(foot) / h if foot else None)
+
+        found = [edges(lines, page.rect.height) for lines, page in zip(pages, doc)]
+        head = statistics.median(t for t, _ in found if t is not None)
+        foot = statistics.median([b for _, b in found if b is not None] or [1.0])
+
+        questions: List[Question] = []
+        for page, lines, number in zip(doc, pages, numbers):
+            w, h = page.rect.width, page.rect.height
+            # Icons above the button labels are read as stray letters, hence the margin
+            top, bottom = head * h, (foot - 0.045) * h
+            body = [l for l in lines if top <= l.cy <= bottom and not RE_HEADER.search(l.text)]
+            height = statistics.median([l.y1 - l.y0 for l in body] or [8.0])
+            tolerance = height * 0.4
+
+            choices = _find_choices(body, w)
+            first = min((c.line.cy for c in choices), default=bottom) - tolerance
+            stem_rows = _rows([l for l in body if l.cy < first], tolerance)
+            if choices:
+                _attach_choice_text(choices, body, w, tolerance)
+                used = _label_columns(choices, stem_rows)
+                stem_rows = stem_rows[: len(stem_rows) - used]
+            stem, tables = _build_stem(stem_rows, number, w)
+
+            images = list(figures.get(page.number + 1, []))
+            prose = [row[0] for row in stem_rows if row[0].x0 < w * 0.07]
+            if not images and prose and re.search(r"\\b(?:is|are|as) shown\\b", stem):
+                crop = _crop_baked_in_figure(page, prose, top, bottom)
+                if crop:
+                    name = f"screenshot_p{page.number + 1}.png"
+                    crop[1].save(str(figures_dir / name))
+                    images.append(
+                        ImageAsset(
+                            id=f"img_s{page.number + 1}",
+                            url=f"{figures_url}/{name}",
+                            page=page.number + 1,
+                            width=crop[1].width,
+                            height=crop[1].height,
+                        )
+                    )
+
+            warnings = []
+            labels = [c.label for c in choices]
+            if len(choices) < 2 or labels != [chr(65 + i) for i in range(len(labels))] or not all(c.parts for c in choices):
+                warnings.append("Some answer choices could not be read; check the source PDF page.")
+            readable = [stem, *(cell for t in tables for r in t.rows for cell in r), *(" ".join(c.parts) for c in choices)]
+            if any(RE_GARBLED.search(text) for text in readable):
+                warnings.append(GARBLED_WARNING)
+            questions.append(
+                Question(
+                    id=f"q_{number}_p{page.number + 1}",
+                    number=number,
+                    stem=stem,
+                    choices=[ChoiceItem(label=c.label, text=_repair(" ".join(c.parts))) for c in choices],
+                    tables=tables,
+                    images=images,
+                    source_pages=[page.number + 1],
+                    raw_source_text="\\n".join(l.text for l in body),
+                    audit=QuestionAudit(method="screenshot", warnings=warnings),
+                )
+            )
+        return questions
+    finally:
+        doc.close()
+`,f=`"""
 Inline an assessment's figures and source pages as compressed data URIs.
 
 Shared by scripts/export_static.py and the in-browser PDF importer
@@ -1795,7 +2165,7 @@ def inline_media(data: dict, media_dir: Path, include_source_pages: bool = True)
     else:
         data["page_images"] = []
     return data
-`;const l="https://cdn.jsdelivr.net/pyodide/v0.29.5/full/",f=["pymupdf","pillow","pydantic","httpx","cryptography","charset-normalizer"],g=[{url:"https://files.pythonhosted.org/packages/18/fe/eebf169301bd1c1c69d639e81ba226d333d35c5ad105b7cd3cfc40a44862/pdfplumber-0.11.5-py3-none-any.whl",sha256:"a6e0921a57e0ef7356001a0fd811250b0e37a0b42630a922ee48f55cdd534070"},{url:"https://files.pythonhosted.org/packages/eb/9c/e46fe7502b32d7db6af6e36a9105abb93301fa1ec475b5ddcba8b35ae23a/pdfminer.six-20231228-py3-none-any.whl",sha256:"e8d3c3310e6fbc1fe414090123ab01351634b4ecb021232206c4c9a8ca3e3b8f"}],o=t=>self.postMessage({type:"progress",message:t});async function h({url:t,sha256:a}){const n=await fetch(t);if(!n.ok)throw new Error(`Could not download the PDF reader (${n.status}).`);const i=await n.arrayBuffer(),r=new Uint8Array(await crypto.subtle.digest("SHA-256",i));if(Array.from(r,s=>s.toString(16).padStart(2,"0")).join("")!==a)throw new Error("The PDF reader download failed its integrity check.");return i}async function b(){const{loadPyodide:t}=await import(`${l}pyodide.mjs`),a=Promise.all(g.map(h));a.catch(()=>{});const n=await t({indexURL:l});await n.loadPackage(f);for(const r of await a)n.unpackArchive(r,"wheel");n.FS.mkdirTree("/app/backend");const i={__init__:p,models:d,extractor:_,docx_to_pdf:u,answer_key:c,static_media:m};for(const[r,e]of Object.entries(i))n.FS.writeFile(`/app/backend/${r}.py`,e);return n}const x=`
+`;const l="https://cdn.jsdelivr.net/pyodide/v0.29.5/full/",g=["pymupdf","pillow","pydantic","httpx","cryptography","charset-normalizer"],h=[{url:"https://files.pythonhosted.org/packages/18/fe/eebf169301bd1c1c69d639e81ba226d333d35c5ad105b7cd3cfc40a44862/pdfplumber-0.11.5-py3-none-any.whl",sha256:"a6e0921a57e0ef7356001a0fd811250b0e37a0b42630a922ee48f55cdd534070"},{url:"https://files.pythonhosted.org/packages/eb/9c/e46fe7502b32d7db6af6e36a9105abb93301fa1ec475b5ddcba8b35ae23a/pdfminer.six-20231228-py3-none-any.whl",sha256:"e8d3c3310e6fbc1fe414090123ab01351634b4ecb021232206c4c9a8ca3e3b8f"}],o=t=>self.postMessage({type:"progress",message:t});async function b({url:t,sha256:a}){const n=await fetch(t);if(!n.ok)throw new Error(`Could not download the PDF reader (${n.status}).`);const s=await n.arrayBuffer(),r=new Uint8Array(await crypto.subtle.digest("SHA-256",s));if(Array.from(r,i=>i.toString(16).padStart(2,"0")).join("")!==a)throw new Error("The PDF reader download failed its integrity check.");return s}async function x(){const{loadPyodide:t}=await import(`${l}pyodide.mjs`),a=Promise.all(h.map(b));a.catch(()=>{});const n=await t({indexURL:l});await n.loadPackage(g);for(const r of await a)n.unpackArchive(r,"wheel");n.FS.mkdirTree("/app/backend");const s={__init__:p,models:c,extractor:d,screenshot_exam:m,docx_to_pdf:u,answer_key:_,static_media:f};for(const[r,e]of Object.entries(s))n.FS.writeFile(`/app/backend/${r}.py`,e);return n}const w=`
 import json, sys, types
 sys.path.insert(0, "/app")
 # pdfplumber imports pypdfium2 only for page previews, which the extractor never uses
@@ -1804,7 +2174,7 @@ from pathlib import Path
 from backend.answer_key import match_answers, parse_answer_document
 from backend.extractor import extract_pdf_assessment
 from backend.static_media import inline_media
-`,w=`
+`,y=`
 _media = Path("/tmp/media")
 _assessment = await extract_pdf_assessment(
     pdf_path=Path("/tmp/upload.pdf"),
@@ -1816,7 +2186,7 @@ _assessment = await extract_pdf_assessment(
 _data = inline_media(_assessment.model_dump(), _media)
 questions_json = json.dumps(_data["questions"])
 json.dumps(_data, ensure_ascii=False)
-`,y=`
+`,E=`
 json.dumps(match_answers(json.loads(questions_json), parse_answer_document(Path("/tmp/answers"))), ensure_ascii=False)
-`;self.onmessage=async({data:{bytes:t,filename:a,title:n,answerBytes:i,questions:r}})=>{try{o("Loading the PDF reader (slower the first time)...");const e=await b();await e.runPythonAsync(x);const s={};t?(o("Extracting questions & figures..."),e.FS.writeFile("/tmp/upload.pdf",new Uint8Array(t)),e.globals.set("upload_filename",a),e.globals.set("upload_title",n||""),s.assessment=JSON.parse(await e.runPythonAsync(w))):e.globals.set("questions_json",JSON.stringify(r)),i&&(o("Matching answers..."),e.FS.writeFile("/tmp/answers",new Uint8Array(i)),s.matched=JSON.parse(await e.runPythonAsync(y))),self.postMessage({type:"done",result:s})}catch(e){console.error(e);const s=String((e==null?void 0:e.message)||e).trim().split(`
-`);self.postMessage({type:"error",message:s[s.length-1].replace(/^ValueError: /,"")})}}})();
+`;self.onmessage=async({data:{bytes:t,filename:a,title:n,answerBytes:s,questions:r}})=>{try{o("Loading the PDF reader (slower the first time)...");const e=await x();await e.runPythonAsync(w);const i={};t?(o("Extracting questions & figures..."),e.FS.writeFile("/tmp/upload.pdf",new Uint8Array(t)),e.globals.set("upload_filename",a),e.globals.set("upload_title",n||""),i.assessment=JSON.parse(await e.runPythonAsync(y))):e.globals.set("questions_json",JSON.stringify(r)),s&&(o("Matching answers..."),e.FS.writeFile("/tmp/answers",new Uint8Array(s)),i.matched=JSON.parse(await e.runPythonAsync(E))),self.postMessage({type:"done",result:i})}catch(e){console.error(e);const i=String((e==null?void 0:e.message)||e).trim().split(`
+`);self.postMessage({type:"error",message:i[i.length-1].replace(/^ValueError: /,"")})}}})();

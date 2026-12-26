@@ -5,6 +5,7 @@ import modelsPy from '../../backend/models.py?raw'
 import extractorPy from '../../backend/extractor.py?raw'
 import answerKeyPy from '../../backend/answer_key.py?raw'
 import docxToPdfPy from '../../backend/docx_to_pdf.py?raw'
+import screenshotExamPy from '../../backend/screenshot_exam.py?raw'
 import staticMediaPy from '../../backend/static_media.py?raw'
 
 const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/'
@@ -47,6 +48,7 @@ async function loadPython() {
     __init__: initPy,
     models: modelsPy,
     extractor: extractorPy,
+    screenshot_exam: screenshotExamPy,
     docx_to_pdf: docxToPdfPy,
     answer_key: answerKeyPy,
     static_media: staticMediaPy,

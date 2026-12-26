@@ -72,11 +72,14 @@ export default function SourcePdfModal({
                 Source PDF Verification — Question #{question.number}
               </h3>
               <p className="text-xs text-slate-300">
-                Original PDF Page{sourcePages.length > 1 ? 's' : ''}: {sourcePages.join(', ')} •
-                Verbatim fidelity:{' '}
-                <span className="text-emerald-300 font-semibold">
-                  {question.audit?.verbatim_score ?? 100}%
-                </span>
+                Original PDF Page{sourcePages.length > 1 ? 's' : ''}: {sourcePages.join(', ')}
+                {question.audit?.method === 'native' && (
+                  <>
+                    {' '}
+                    • Verbatim fidelity:{' '}
+                    <span className="text-emerald-300 font-semibold">{question.audit.verbatim_score ?? 100}%</span>
+                  </>
+                )}
               </p>
             </div>
           </div>

@@ -23,6 +23,7 @@ from .models import (
     QuestionAudit,
     TableBlock,
 )
+from .screenshot_exam import OCR_WARNING, read_screenshot_exam
 
 # Normalize ONLY typographic ligatures; never alter numbers, units, or medical symbols.
 LIGATURE_MAP = {
@@ -358,11 +359,11 @@ RE_NUMBERED_Q = re.compile(
 )
 # Patterns for multiple choice options
 RE_CHOICE_LINE = re.compile(
-    r"^\s*(?:\(([A-Ha-h])\)|([A-Ha-h])[\.\)])\s+(.+)$"
+    r"^\s*(?:\(([A-Za-z])\)|([A-Za-z])[\.\)])\s+(.+)$"
 )
 # Inline multi-choice on one line e.g. "A. Alpha    B. Beta"
 RE_INLINE_CHOICE_SPLIT = re.compile(
-    r"(?:\s{2,}|\t)(?=(?:\([A-H]\)|[A-H][\.\)])\s+)"
+    r"(?:\s{2,}|\t)(?=(?:\([A-Z]\)|[A-Z][\.\)])\s+)"
 )
 # Answer / Explanation markers
 RE_ANSWER_KEY_SECTION = re.compile(
@@ -370,7 +371,7 @@ RE_ANSWER_KEY_SECTION = re.compile(
     re.IGNORECASE,
 )
 RE_INLINE_ANSWER = re.compile(
-    r"^\s*(?:Correct\s+Answer|Answer|Key|Ans\.?)\s*[:\-]\s*\(?([A-Ha-h])\)?(?:\s*[\.\:\-]\s*(.*)|\s+(.*))?$",
+    r"^\s*(?:Correct\s+Answer|Answer|Key|Ans\.?)\s*[:\-]\s*\(?([A-Za-z])\)?(?:\s*[\.\:\-]\s*(.*)|\s+(.*))?$",
     re.IGNORECASE,
 )
 RE_EXPLANATION_START = re.compile(
@@ -731,7 +732,8 @@ def _parse_flow_items_to_questions(flow_items: List[FlowItem]) -> Tuple[List[Que
                 valid_choice = (
                     (not existing_labels and label == "A")
                     or (existing_labels and ord(label) == ord(existing_labels[-1]) + 1)
-                    or (existing_labels and label not in existing_labels and ord(label) > ord(existing_labels[-1]))
+                    # Past H, only the very next letter: "S. aureus" is not a choice
+                    or (existing_labels and label <= "H" and ord(label) > ord(existing_labels[-1]))
                 )
                 if valid_choice:
                     flush_choice()
@@ -987,8 +989,19 @@ async def extract_pdf_assessment(
                 )
             )
     else:
-        questions, parse_warnings = _parse_flow_items_to_questions(flow_items)
-        warnings.extend(parse_warnings)
+        screenshot_questions = read_screenshot_exam(
+            pdf_path, images_by_page, media_dir / "figures", f"/media/{assessment_id}/figures"
+        )
+        if screenshot_questions:
+            used_method = "screenshot"
+            questions = screenshot_questions
+            warnings.append(OCR_WARNING)
+            unread = [q.number for q in questions if q.audit.warnings]
+            if unread:
+                warnings.append(f"Compare these questions with Source PDF, because parts were misread: {', '.join(map(str, unread))}.")
+        else:
+            questions, parse_warnings = _parse_flow_items_to_questions(flow_items)
+            warnings.extend(parse_warnings)
 
     avg_score = (
         round(sum(q.audit.verbatim_score for q in questions) / len(questions), 1)

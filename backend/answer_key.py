@@ -22,7 +22,7 @@ from .extractor import (
 )
 
 SUMMARY_PREFIX = "Matched answers for"
-LETTER = r"\(?([A-H])\)?"
+LETTER = r"\(?([A-Z])\)?"  # some matching sets run well past H
 NUMBER = r"#?(\d{1,3})"
 
 # "Question 12", "Q12:", "Item 12 of 50"
@@ -41,13 +41,13 @@ RE_ANSWER = re.compile(
 # A letter that is clearly the answer: "B", "(B) text", "B. Text", "B - text",
 # but not "E. coli" or "A-fib"
 RE_LEADING_LETTER = re.compile(
-    r"^(?:\(([A-H])\)|([A-H])(?=$|[:)]|\.(?!\s*[a-z])|\s+[\-–—]\s))\s*[.:)\-–—]*\s*(.*)$"
+    r"^(?:\(([A-Z])\)|([A-Z])(?=$|[:)]|\.(?!\s*[a-z])|\s+[\-–—]\s))\s*[.:)\-–—]*\s*(.*)$"
 )
 # "B Because ...", but not "B cells" or "A 62-year-old man"
 RE_SPACED_LETTER = re.compile(r"^([A-H])\s+(?=[A-Z][a-z])(.*)$")
 RE_EXPLANATION_LABEL = re.compile(r"^(?:Explanation|Rationale|Discussion)\s*[:\-–—]\s*", re.IGNORECASE)
 
-PAIR = r"\d{1,3}\s*[.:)\-–—]?\s*\(?[A-H]\)?"
+PAIR = r"\d{1,3}\s*[.:)\-–—]?\s*\(?[A-Z]\)?"
 RE_PAIR_LINE = re.compile(rf"^{PAIR}(?:[\s,;|]+{PAIR})*[\s,;|]*$")
 RE_PAIR = re.compile(rf"{NUMBER}\s*[.:)\-–—]?\s*{LETTER}")
 RE_ONLY_NUMBER = re.compile(rf"^{NUMBER}[.)]?$")
@@ -256,7 +256,11 @@ def match_answers(questions: List[Dict[str, Any]], answers: Dict[int, Tuple[str,
             updates[q["id"]]["explanation"] = explanation
 
     if not updates:
-        raise ValueError("None of the answers matched this assessment's question numbers and choices.")
+        raise ValueError(
+            f"The answer document was read ({len(answers)} answers), but the exam has {len(questions)} "
+            f"question{'' if len(questions) == 1 else 's'} it could be matched to and none fit. "
+            "If the exam should have more questions, its PDF layout was not recognized."
+        )
     summary = f"{SUMMARY_PREFIX} {len(updates)} of {len(questions)} questions."
     if missing:
         shown = ", ".join(map(str, missing[:15])) + (", ..." if len(missing) > 15 else "")
